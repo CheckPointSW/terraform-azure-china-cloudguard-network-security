@@ -15,6 +15,8 @@ resource "azurerm_orchestrated_virtual_machine_scale_set" "vmss_flex" {
 
   zones = local.vmss_zones
 
+  encryption_at_host_enabled = var.encryption_at_host_enabled
+
   dynamic "identity" {
     for_each = length(var.user_assigned_identity_ids) > 0 ? [1] : []
     content {
@@ -93,6 +95,7 @@ resource "azurerm_orchestrated_virtual_machine_scale_set" "vmss_flex" {
         content {
           name                    = "${var.vmss_name}-public-ip"
           idle_timeout_in_minutes = 15
+          public_ip_prefix_id     = local.instance_public_ip_prefix_id
         }
       }
     }
