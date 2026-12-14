@@ -73,6 +73,10 @@ module "example_module" {
   backend_subnet_name             = "Backend"
   address_space                   = "10.0.0.0/16"
   subnet_prefixes                 = ["10.0.1.0/24", "10.0.2.0/24"]
+  deploy_additional_nic                = false
+  additional_subnet_name                    = "Additional1"
+  additional_subnet_prefix                  = "10.0.3.0/24"
+  additional_subnet_start_address           = 5
   nsg_id                          = ""
   storage_account_deployment_mode = "New"
   os_disk_type                    = "StandardSSD_LRS"
@@ -101,6 +105,21 @@ You can specify wether you want to create a new Virtual Network or use an existi
   existing_vnet_resource_group = "EXISTING VIRTUAL NETWORK RESOURCE GROUP NAME"
   ```
   When using an existing Virtual Network the variable `frontend_subnet_name` and `backend_subnet_name` will be used as the name of the existing subnets inside the Virtual Network, you can also ignore the `address_prefixes` when you use an existing Virtual Network.
+
+### Additional NIC:
+By default each cluster member is deployed with two NICs (frontend `eth0` and backend `eth1`). To attach an additional interface (`eth2`) to each member, set `deploy_additional_nic` to `true`:
+```
+deploy_additional_nic      = true
+additional_subnet_name          = "Additional1"
+additional_subnet_prefix        = "10.0.3.0/24"
+additional_subnet_start_address = 5
+```
+- The additional NIC is created as `eth2` on each member, with IP forwarding enabled. Member A uses `additional_subnet_start_address`, member B uses `+1`, and the cluster VIP uses `+2` (mirroring the `eth0` cluster VIP).
+- When the module creates the Virtual Network, the additional subnet (`additional_subnet_name` / `additional_subnet_prefix`) and its route table are created automatically. When using an existing Virtual Network, `additional_subnet_name` must reference an existing subnet and `additional_subnet_prefix` is ignored (the prefix is read from the existing subnet, same as the frontend/backend subnets); `additional_subnet_start_address` still applies to place the member and VIP static IPs within that subnet, just as `backend_private_ip_start_host` does for the backend NIC.
+- The additional NIC's cluster VIP always gets a public IP, like every other address in this module. It is attached to the VIP ipconfig so it fails over with the cluster address, and it is allocated from the public IP prefix when one is in use.
+- The VM size must support at least 3 NICs. Azure allows only 2 on 2- and 4-vCPU sizes such as `Standard_D4ds_v5`; use an 8-vCPU size (for example `Standard_D8ds_v5`) or larger.
+- `deploy_additional_nic = false` produces the same deployment as before this option existed (fully backward compatible).
+- Enabling `deploy_additional_nic` is intended for new deployments. On an already-deployed cluster it is not a safe in-place change: Azure cannot attach a NIC to a running VM, so the members must be deallocated. Updated cloud-init VIP metadata is not redelivered to existing members, and growing a public IP prefix can replace its public IPs.
 
 ### Availability types deployment:
 - To deploy the solution based on Azure Availability Set and create a new Availability Set for the virtual machines:
@@ -193,6 +212,10 @@ Usage: `storage_account_deployment_mode = "None"`<br/>
 | **backend_subnet_name** | The Virtual Network subnet name for the backend interface. | string | N/A | N/A | Yes |
 | **address_space** | The address prefixes of the virtual network. | string | Valid CIDR block | "10.0.0.0/16" | No |
 | **subnet_prefixes** | The address prefixes to be used for created subnets. | list(string) | The subnets need to contain within the address space for this virtual network (defined by the `address_space` variable). | ["10.0.0.0/24", "10.0.1.0/24"] | No |
+| **deploy_additional_nic** | Deploy an additional NIC (`eth2`) on each cluster member, in its own subnet with its own cluster VIP. Requires a VM size supporting 3+ NICs. | boolean | true;<br />false; | false | No |
+| **additional_subnet_name** | The Virtual Network subnet name for the additional interface. Relevant only when `deploy_additional_nic` is true. When using an existing Virtual Network this must reference an existing subnet. | string | N/A | "Additional1" | No |
+| **additional_subnet_prefix** | Address prefix to be used for the additional subnet. Relevant only when `deploy_additional_nic` is true and the module creates the Virtual Network. | string | Must be contained within the address space of the virtual network. | "10.0.2.0/24" | No |
+| **additional_subnet_start_address** | Starting host number in the additional subnet for member A. Member B uses +1 and the cluster VIP uses +2. Relevant only when `deploy_additional_nic` is true. | number | N/A | 5 | No |
 | **nsg_id** | Optional ID for a Network Security Group that already exists in Azure. If not provided, a default NSG will be created. | string | Existing NSG resource ID | "" | No |
 | **storage_account_deployment_mode** | Choose the boot diagnostics storage account type. | string | New;<br/> Existing;<br/> Managed;<br/> None; | "New" | No |
 | **os_disk_type** | Type of the VM OS managed disk. Premium_LRS = Premium SSD, StandardSSD_LRS = Standard SSD. Defaults to Standard SSD (StandardSSD_LRS). | string | "Premium_LRS";<br/>"StandardSSD_LRS"; | "StandardSSD_LRS" | No |
@@ -212,3 +235,68 @@ Usage: `storage_account_deployment_mode = "None"`<br/>
 | **use_public_ip_prefix** | Indicates whether the public IP resources will be deployed with public IP prefix. | boolean | true;<br />false; | false | No |
 | **create_public_ip_prefix** | Indicates whether the public IP prefix will be created or an existing one will be used. | boolean | true;<br />false; | false | No |
 | **existing_public_ip_prefix_id** | The existing public IP prefix resource ID. | string | Existing public IP prefix resource ID. | "" | No |
+
+## Outputs
+
+This module provides outputs for cluster members, VIPs, load balancers, and networking resources.
+
+### Adding Outputs to Your Configuration
+
+Module outputs are available as `module.<MODULE_NAME>.<OUTPUT_NAME>`. To expose them from your root configuration (so `terraform output` shows them), add output blocks **after** the module call.
+
+To see detailed output, define individual outputs for the specific values you need. Reference the [Available Outputs](#available-outputs) table below to see all available outputs.
+
+**Example:**
+
+```hcl
+output "cluster_vip_public_ip" {
+  value       = module.example_module.cluster_vip_public_ip
+  description = "The cluster VIP public IPv4 address."
+}
+
+output "lb_internal_private_ip" {
+  value       = module.example_module.lb_internal_private_ip
+  description = "The private IPv4 address of the internal (backend) load balancer frontend."
+}
+```
+> **Note:** This module does not mark any outputs as `sensitive`. Before exposing an output in CI logs or shared tooling, review it and add `sensitive = true` to your root output if needed.
+
+### Viewing Outputs
+
+After `terraform apply`, outputs are displayed automatically. View them anytime using:
+
+```bash
+terraform output                    # View all outputs
+terraform output cluster_vip_public_ip  # View specific output
+terraform output -json              # View in JSON format
+```
+
+### Available Outputs
+
+| Category | Output Name | Description |
+|----------|-------------|-------------|
+| **Resource Group** | `resource_group_name` | The name of the Resource Group. |
+|  | `resource_group_id` | The ID of the Resource Group. |
+|  | `resource_group_location` | The location of the Resource Group. |
+| **Networking** | `vnet_name` | The name of the virtual network used by the cluster. |
+|  | `subnet_ids` | The IDs of the subnets used by the cluster [frontend, backend]. |
+|  | `nsg_id` | The ID of the Network Security Group associated with the cluster. |
+| **IP Addresses** | `cluster_member_public_ips` | The IPv4 public IP addresses of the two cluster members. |
+|  | `cluster_member_public_ip_dns_names` | The FQDNs of the two cluster members' public IPs. |
+|  | `cluster_vip_public_ip` | The cluster VIP public IPv4 address. |
+|  | `cluster_vip_dns_name` | The FQDN of the cluster VIP public IP. |
+|  | `cluster_vip_id` | The resource ID of the cluster VIP public IP. |
+|  | `additional_vip_public_ips` | The public IPv4 addresses of the additional NICs' cluster VIPs, keyed by interface (e.g. "eth2"). Empty when deploy_additional_nic is false. |
+|  | `additional_vip_dns_names` | The FQDNs of the additional NICs' cluster VIP public IPs, keyed by interface (e.g. "eth2"). Empty when deploy_additional_nic is false. |
+|  | `additional_vip_ids` | The resource IDs of the additional NICs' cluster VIP public IPs, keyed by interface (e.g. "eth2"). Empty when deploy_additional_nic is false. |
+|  | `vips_public_ips` | The public IPv4 addresses of additional cluster VIPs (one per entry in vips_names). |
+|  | `vips_dns_names` | The FQDNs of additional cluster VIPs (one per entry in vips_names). |
+|  | `public_ip_prefix_id` | The ID of the public IP prefix created for the cluster. Null when not created. |
+| **Load Balancers** | `lb_external_id` | The ID of the external (frontend) load balancer. |
+|  | `lb_external_public_ip` | The public IPv4 address of the external (frontend) load balancer. |
+|  | `lb_external_public_ip_dns_name` | The FQDN of the external (frontend) load balancer's public IP. |
+|  | `lb_internal_id` | The ID of the internal (backend) load balancer. |
+|  | `lb_internal_private_ip` | The private IPv4 address of the internal (backend) load balancer frontend. |
+| **Compute** | `availability_set_id` | The ID of the Availability Set used by the cluster. Null when deploying to Availability Zones or an extended zone. |
+|  | `vm_ids` | The IDs of the cluster member virtual machines (length matches number_of_vm_instances). |
+|  | `vm_names` | The names of the cluster member virtual machines. |

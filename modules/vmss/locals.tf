@@ -27,6 +27,17 @@ locals {
 
   is_flexible = var.orchestration_mode == "Flexible"
 
+  instance_public_ip_prefix_id = var.instance_public_ip_prefix_mode == "New" ? azurerm_public_ip_prefix.instance_level[0].id : (
+    var.instance_public_ip_prefix_mode == "Existing" ? var.existing_instance_public_ip_prefix_id : null
+  )
+
+  # A multi-zone prefix is zone-redundant across the region, not a VMSS zone subset.
+  instance_public_ip_prefix_zones = var.availability_zones_num == "0" ? null : (
+    length(local.vmss_zones) == 1 ? local.vmss_zones : [
+      for zone in module.common.regions[0].regions_by_name[var.location].zones : tostring(zone)
+    ]
+  )
+
   vmss_id = local.is_flexible ? (
     azurerm_orchestrated_virtual_machine_scale_set.vmss_flex[0].id
   ) : azurerm_linux_virtual_machine_scale_set.vmss[0].id
@@ -35,7 +46,7 @@ locals {
     azurerm_orchestrated_virtual_machine_scale_set.vmss_flex[0].name
   ) : azurerm_linux_virtual_machine_scale_set.vmss[0].name
 
-  vmss_principal_id = local.is_flexible ? "" : lookup(azurerm_linux_virtual_machine_scale_set.vmss[0].identity[0], "principal_id")
+  vmss_principal_id = var.enable_custom_metrics && !local.is_flexible ? azurerm_linux_virtual_machine_scale_set.vmss[0].identity[0].principal_id : ""
 
   vmss_zones = var.availability_zones_num == "0" ? null : (
     length(var.availability_zones) == 0 ? [for i in range(1, tonumber(var.availability_zones_num) + 1) : tostring(i)] : var.availability_zones
@@ -61,7 +72,10 @@ locals {
     set_health_probe               = var.set_static_health_probe
   }))
 
-  vmss_base_tags = var.management_interface == "eth0" ? {
+  # management_interface is eth0-public / eth0-private / eth1-private, never bare "eth0".
+  # The VMSS UI collects a management IP only for eth0-private, and the ARM template
+  # omits the address tag when that IP is empty.
+  vmss_base_tags = local.management_interface_name == "eth0" && local.management_ip_address_type == "private" && var.management_IP != "" ? {
     x-chkp-management           = var.management_name,
     x-chkp-template             = var.configuration_template_name,
     x-chkp-ip-address           = local.management_ip_address_type,
